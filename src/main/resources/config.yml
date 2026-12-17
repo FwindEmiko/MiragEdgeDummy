@@ -20,7 +20,8 @@ notifications:
 
 # 假人底层实体类型：
 #   player（默认）—— 真实玩家 NPC（真 Player 实体，有皮肤/身体/装备显示；不在玩家列表/不占 Tab/不被存档）。
-#                    需要服务端 NMS 反射支持（Paper/Leaf 26.2 已验证思路）；生成失败自动回退 armor-stand。
+#                    需要服务端 NMS 反射支持（Paper/Leaf 26.2 与 26.3 实测均须走 NMS 反射路径，
+#                    官方 world.spawn(Player.class) 在该构建上不可用）；生成失败自动回退 armor-stand。
 #   armor-stand  —— 传统盔甲架 + 皮肤头颅
 dummy-entity-type: player
 

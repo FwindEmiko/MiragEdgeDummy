@@ -250,17 +250,18 @@ public class DummyManager {
     private LivingEntity spawnDummyEntity(World world, Location loc, UUID id, UUID owner) {
         String type = plugin.getConfigManager().getString("dummy-entity-type", "player");
         if (type != null && type.equalsIgnoreCase("player")) {
-            // 官方 NPC 玩家假人（Paper 26.2）：真 Player 实体（皮肤/身体/装备显示），不在玩家列表
+            // 玩家 NPC 假人：真 Player 实体（皮肤/身体/装备显示），不在玩家列表、不占 Tab。
+            // 26.2/26.3 实测官方 world.spawn(Player.class) 不可用，实际由 NMS 反射生成。
             String skinName = plugin.getConfigManager().getString("npc-skin", "");
             if (skinName != null && skinName.isBlank()) {
                 skinName = null;
             }
             Player npc = PlayerNpcFactory.spawn(world, loc, skinName);
             if (npc != null) {
-                plugin.getLogger().fine("训练假人以官方 NPC 玩家实体生成");
+                plugin.getLogger().fine("训练假人以真实玩家实体（NMS）生成");
                 return npc;
             }
-            plugin.getLogger().warning("官方 NPC 玩家假人生成失败，回退到盔甲架（详见上文 WARNING 原因）");
+            plugin.getLogger().warning("玩家 NPC 假人生成失败，回退到盔甲架（详见上文 WARNING 原因）");
         }
         // 盔甲架回退
         return world.spawnEntity(loc, EntityType.ARMOR_STAND) instanceof ArmorStand stand ? stand : null;

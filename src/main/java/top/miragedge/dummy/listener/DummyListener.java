@@ -21,6 +21,7 @@ import org.bukkit.event.player.PlayerAnimationType;
 import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import com.destroystokyo.paper.event.player.PlayerAttackEntityCooldownResetEvent;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
@@ -61,10 +62,8 @@ public class DummyListener implements Listener {
     private final Map<String, Long> lastPickup = new ConcurrentHashMap<>();
     // CPS：每玩家最近 1 秒内的攻击（挥臂）时间戳队列
     private final Map<UUID, ArrayDeque<Long>> cpsClicks = new ConcurrentHashMap<>();
-    // 挥臂瞬间的蓄力值（0~1）：26.2 攻击管线下 MONITOR 时刻读冷却可能已被重置，
-    // 挥臂事件先于攻击处理，此值最接近「本次攻击的实际蓄力」。
-    private final Map<UUID, Float> swingCooldown = new ConcurrentHashMap<>();
-    // 伤害事件 LOWEST 时刻的蓄力值（冷却在本次攻击结束才重置，LOWEST 必为真实蓄力值）
+    // 本次攻击的真实蓄力值（0~1）：PlayerAttackEntityCooldownResetEvent 在服务端
+    // 重置攻击冷却【之前】触发，此时 getAttackCooldown() 返回本次攻击实际使用的蓄力进度。
     private final Map<UUID, Float> preAttackCooldown = new ConcurrentHashMap<>();
     // CPS 去重：同一服务器 tick 内的 伤害事件+挥臂事件 视为同一次点击（只计一次）
     private final Map<UUID, Integer> lastCpsTick = new ConcurrentHashMap<>();
@@ -124,20 +123,21 @@ public class DummyListener implements Listener {
      * </ol>
      */
     /**
-     * LOWEST：在攻击冷却重置前捕获蓄力值（本击结束服务端才重置冷却，此值=本次攻击真实蓄力）。
+     * 在服务端重置攻击冷却【之前】捕获本次攻击的真实蓄力值。
+     *
+     * <p>26.2 的伤害事件（即使 LOWEST）发生时攻击冷却已被 {@code Player#onAttack}
+     * 重置，此刻 {@code getAttackCooldown()} 只返回 0.5/攻速间隔（恒为 4%~7%，
+     * 即「满蓄力显示 4%/7%」的真正根因）。Paper 的
+     * {@code PlayerAttackEntityCooldownResetEvent} 在重置前触发，事件内
+     * {@code getAttackCooldown()} 即本次攻击实际使用的蓄力进度。</p>
      */
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-    public void onCaptureCooldown(EntityDamageEvent event) {
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onCooldownReset(PlayerAttackEntityCooldownResetEvent event) {
         try {
-            if (event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK) {
+            if (!dummyManager.isDummyEntity(event.getAttackedEntity())) {
                 return;
             }
-            if (!dummyManager.isDummyEntity(event.getEntity())) {
-                return;
-            }
-            if (event instanceof EntityDamageByEntityEvent byEvent && byEvent.getDamager() instanceof Player attacker) {
-                preAttackCooldown.put(attacker.getUniqueId(), attacker.getAttackCooldown());
-            }
+            preAttackCooldown.put(event.getPlayer().getUniqueId(), event.getPlayer().getAttackCooldown());
         } catch (Exception ignored) {
         }
     }
@@ -476,11 +476,6 @@ public class DummyListener implements Listener {
             return;
         }
         recordCps(event.getPlayer());
-        // 记录挥臂瞬间蓄力（26.2 下 MONITOR 时刻冷却可能已重置，这里更接近真实攻击蓄力）
-        try {
-            swingCooldown.put(event.getPlayer().getUniqueId(), event.getPlayer().getAttackCooldown());
-        } catch (Exception ignored) {
-        }
     }
 
     /**
@@ -718,7 +713,6 @@ public class DummyListener implements Listener {
         long cutoff = now - 60_000L;
         lastPickup.entrySet().removeIf(e -> e.getValue() < cutoff);
         cpsClicks.entrySet().removeIf(e -> e.getValue().isEmpty() || e.getValue().peekLast() < cutoff);
-        swingCooldown.entrySet().removeIf(e -> !Bukkit.getOfflinePlayer(e.getKey()).isOnline());
         preAttackCooldown.entrySet().removeIf(e -> !Bukkit.getOfflinePlayer(e.getKey()).isOnline());
         // lastInteractTick 值是最新 tick（单调递增），用「过期 tick」清理：当前 tick 差值过大即移除
         int nowTick = Bukkit.getCurrentTick();
@@ -742,12 +736,11 @@ public class DummyListener implements Listener {
                 || cause == EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK;
         String cooldownText = "";
         if (showCooldown && isMelee) {
-            // 蓄力进度（0=刚攻击，1=满充能）。读取顺序：
-            // 1) LOWEST 捕获（冷却在本击结束才重置，必为真实值）；
-            // 2) 挥臂缓存；3) 实时兜底。
+            // 蓄力进度（0=刚攻击，1=满充能）：
+            // 优先用 PlayerAttackEntityCooldownResetEvent 在冷却重置前捕获的真实值，
+            // 事件未捕获（极端情况）才实时兜底。
             Float pre = preAttackCooldown.get(player.getUniqueId());
-            Float cached = swingCooldown.get(player.getUniqueId());
-            float cooldown = pre != null ? pre : (cached != null ? cached : player.getAttackCooldown());
+            float cooldown = pre != null ? pre : player.getAttackCooldown();
             int percent = Math.round(cooldown * 100.0f);
             cooldownText = "  " + m.raw("messages.cooldown").replace("{percent}", String.valueOf(percent));
         }
